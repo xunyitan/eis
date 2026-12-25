@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * RK3576 EIS Camera board - minimal Ubuntu bring-up DTS
+ * 目标：eMMC 冷启动 + UART0 控制台 + Ubuntu 22.04 lite 登录
+ * 板级依据：F:\eis camera\hw\hw v02 原理图 / RK3576-board-requirements-TODO.md
+ * 参考底版：rk3576-lubancat-generic.dts（仅作结构参考，非本板最终配置）
+ */
+
+/dts-v1/;
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/pinctrl/rockchip.h>
+#include "rk3576.dtsi"
+#include "rk3576-linux.dtsi"
+#include "rk3576-rk806.dtsi"
+
+/ {
+	model = "RK3576 EIS Camera";
+	compatible = "custom,rk3576-eis-cam", "rockchip,rk3576";
+
+	vcc5v_dcin: vcc5v-dcin {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc5v_dcin";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+	};
+
+	vcc_sys: vcc5v0-sys {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc_sys";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		vin-supply = <&vcc5v_dcin>;
+	};
+
+	/* KEY2 = SARADC_IN1（球 1A22），参考 rk3576-lubancat-3-ddr-emmc-test.dts adc-keys 写法
+	 * TODO: 上拉/分压阻值按 hw v02 复核后校准 press/keyup 阈值 */
+	adc-keys {
+		compatible = "adc-keys";
+		io-channels = <&saradc 1>;
+		io-channel-names = "buttons";
+		keyup-threshold-microvolt = <1800000>;
+		poll-interval = <100>;
+
+		key2: key2 {
+			label = "KEY2";
+			linux,code = <250>; /* TODO: 最终键值待确认（参考板用 250，非内核具名宏） */
+			press-threshold-microvolt = <1750>;
+		};
+	};
+};
+
+/* 控制台：UART0 M0（TX GPIO0_D4 / RX GPIO0_D5，PMUIO1 3.3V），1500000 8N1
+ * rk3576.dtsi 中 uart0 默认 pinctrl 即 uart0m0_xfer，此处仅使能 */
+&uart0 {
+	status = "okay";
+};
+
+&chosen {
+	stdout-path = "serial0:1500000n8";
+};
+
+/* PMIC RK806S-5：i2c1 M0（0x2ac40000）@0x23，PMIC_INT=GPIO0_A6 低有效
+ * 节点本体在 rk3576-rk806.dtsi（挂在 &i2c1 下），vcc1-10/12/a 均引 vcc_sys */
+&i2c1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c1m0_xfer>;
+	status = "okay";
+};
+
+/* eMMC 32GB KLMBG2JETD-B041：SDHCI 8bit HS400ES，VCC 3.3V / VCCQ 1.8V */
+&sdhci {
+	bus-width = <8>;
+	no-sdio;
+	no-sd;
+	non-removable;
+	max-frequency = <200000000>;
+	mmc-hs400-1_8v;
+	mmc-hs400-enhanced-strobe;
+	full-pwr-cycle-in-suspend;
+	status = "okay";
+};
+
+/* SARADC：Maskrom 采样脚 SARADC_IN0（A25）+ KEY2 用通道 1，参考板 vref 接 vcca_1v8_s0 */
+&saradc {
+	status = "okay";
+	vref-supply = <&vcca_1v8_s0>;
+};
+
+/* CPU/GPU/NPU/逻辑电源域映射（与鲁班猫一致，属 RK806S 标准接法）
+ * TODO: 逐项对照 hw v02 确认 DCDC/PLDO 走线后定稿 */
+&cpu_l0 {
+	cpu-supply = <&vdd_cpu_lit_s0>;
+};
+
+&cpu_b0 {
+	cpu-supply = <&vdd_cpu_big_s0>;
+};
+
+&gpu {
+	mali-supply = <&vdd_gpu_s0>;
+};
+
+&rknpu {
+	rknpu-supply = <&vdd_npu_s0>;
+};
+
+/* DMC 频点：本板 LPDDR4X 长鑫 CXDB5CCBM-MK-A，ddrbin_tool.py 回读
+ * rk3576_ddr_lp4_1560MHz_lp5_2736MHz_v1.09.bin 的实际 LP4X 档为
+ * lp4x_freq(f0/启动档)=1560、lp4x_f1=528、lp4x_f2=1068、lp4x_f3=1560、f4/f5=0。
+ * 因此内核 DMC 只保留 528/1068/1560 三档，屏蔽 rk3576.dtsi 里 LP5 专用的 2736 档。
+ * TODO: 板级规划文档提到的 1320 MHz 档不在本 bin 的 LP4X 表内（仅 LP5 表有），
+ *       若确需 1320 档，得用瑞芯微 DDR 工具在 Linux 上重训/重生成 bin，不能只在 DTS 里加。 */
+&dmc_opp_table {
+	opp-2736000000 {
+		status = "disabled";
+	};
+};
+
+/* 本阶段最小系统：相机/显示/触摸/Wi-Fi/IMU/音频/LVGL 一律不启用。
+ * rk3576.dtsi 中对应节点默认 disabled，无需额外处理。 */
